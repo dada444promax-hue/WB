@@ -1,0 +1,6 @@
+{
+  "name": "Nearby Vibration Radar",
+  "description": "Tactical 360-degree landscape radar scanning real nearby Bluetooth Low Energy devices and Wi-Fi networks.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,94 @@
+<resources>
+    <string name="app_name">Nearby Radar</string>
+    <string name="app_title_full">NEARBY VIBRATION RADAR</string>
+    <string name="app_subtitle">TACTICAL RF &amp; BLE SWEEP</string>
+
+    <string name="action_start_radar">START RADAR</string>
+    <string name="action_stop_radar">STOP RADAR</string>
+    <string name="action_grant_permissions">GRANT ACCESS</string>
+    <string name="action_open_settings">OPEN SETTINGS</string>
+    <string name="action_enable_bt">ENABLE BT</string>
+    <string name="action_open_wifi">WI-FI SETTINGS</string>
+    <string name="action_open_location">LOCATION</string>
+    <string name="action_clear_targets">Clear detected targets</string>
+    <string name="action_toggle_haptics">Toggle vibration feedback</string>
+    <string name="action_toggle_audio">Toggle radar audio</string>
+    <string name="action_rescan_wifi">Trigger Wi-Fi scan</string>
+    <string name="action_close_detail">Close target detail</string>
+
+    <string name="status_idle">STANDBY</string>
+    <string name="status_scanning">SCANNING</string>
+    <string name="status_permission_required">PERM REQ</string>
+    <string name="status_hw_warning">CHECK HW</string>
+    <string name="status_error">ERROR</string>
+
+    <string name="stat_ble_label">BLE</string>
+    <string name="stat_wifi_label">WI-FI</string>
+    <string name="stat_peak_label">PEAK RSSI</string>
+    <string name="stat_updated_label">UPDATED</string>
+    <string name="stat_no_signal">--</string>
+    <string name="stat_no_time">--:--:--</string>
+
+    <string name="tab_signals">SIGNALS</string>
+    <string name="tab_intel">SYSTEM</string>
+
+    <string name="filter_all">ALL</string>
+    <string name="filter_ble">BLE</string>
+    <string name="filter_wifi">WI-FI</string>
+
+    <string name="empty_signals_idle_title">RADAR ON STANDBY</string>
+    <string name="empty_signals_idle_body">Press START RADAR to begin real BLE advertising and Wi-Fi access point discovery.</string>
+    <string name="empty_signals_scanning_title">SWEEPING SPECTRUM</string>
+    <string name="empty_signals_scanning_body">Awaiting real nearby Bluetooth LE advertisements or Wi-Fi beacons. No simulated targets are shown.</string>
+    <string name="empty_filter_title">NO MATCHING SIGNALS</string>
+    <string name="empty_filter_body">Switch filter to ALL to view other detected signal types.</string>
+
+    <string name="radar_scope_idle">STANDBY</string>
+    <string name="radar_scope_scanning">ACTIVE SWEEP</string>
+    <string name="radar_scope_awaiting">AWAITING REAL SIGNALS</string>
+    <string name="radar_scope_cd">360 degree tactical signal radar showing real nearby Bluetooth LE and Wi-Fi targets</string>
+    <string name="radar_legend_ble">BLE</string>
+    <string name="radar_legend_wifi">WI-FI</string>
+
+    <string name="unnamed_ble">Unnamed BLE Device</string>
+    <string name="hidden_ssid">&lt;Hidden SSID&gt;</string>
+
+    <string name="alert_perm_denied">Permissions required for real BLE and Wi-Fi scanning. Grant access to begin sweeping.</string>
+    <string name="alert_perm_settings">Permissions permanently denied. Enable Bluetooth, Wi-Fi, and Location permissions in App Settings.</string>
+    <string name="alert_bt_off">Bluetooth is disabled. Enable Bluetooth to detect nearby BLE devices.</string>
+    <string name="alert_bt_unsupported">Bluetooth LE hardware is unavailable on this device.</string>
+    <string name="alert_wifi_off">Wi-Fi is disabled. Turn on Wi-Fi to detect nearby access points.</string>
+    <string name="alert_wifi_unsupported">Wi-Fi hardware is unavailable on this device.</string>
+    <string name="alert_location_off">Location services are off. Android requires Location enabled to deliver Wi-Fi and some BLE scan results.</string>
+    <string name="alert_wifi_throttled">Android throttled Wi-Fi active scan. Displaying latest real cached access points.</string>
+
+    <string name="intel_selected_header">LOCKED TARGET</string>
+    <string name="intel_hardware_header">SENSOR READINESS</string>
+    <string name="intel_note_header">OPERATIONAL NOTE</string>
+    <string name="intel_note_body">Only real discoverable BLE advertisers and Wi-Fi access points are plotted. Bearing angles are deterministic hash azimuths because standard phone antennas cannot measure physical direction of arrival. Ordinary phones may not appear unless actively advertising BLE.</string>
+
+    <string name="hw_bluetooth">Bluetooth Adapter</string>
+    <string name="hw_wifi">Wi-Fi Radio</string>
+    <string name="hw_location">Location Services</string>
+    <string name="hw_permissions">Runtime Permissions</string>
+    <string name="hw_haptics">Vibration Alert</string>
+    <string name="hw_ok">ONLINE</string>
+    <string name="hw_off">DISABLED</string>
+    <string name="hw_missing">MISSING</string>
+    <string name="hw_unsupported">N/A</string>
+    <string name="hw_granted">GRANTED</string>
+    <string name="hw_denied">REQUIRED</string>
+    <string name="hw_enabled">ON</string>
+    <string name="hw_muted">OFF</string>
+
+    <string name="detail_type">SOURCE</string>
+    <string name="detail_id">ADDRESS / BSSID</string>
+    <string name="detail_rssi">SIGNAL STRENGTH</string>
+    <string name="detail_quality">LINK TIER</string>
+    <string name="detail_azimuth">VIRTUAL AZIMUTH</string>
+    <string name="detail_band">SPECTRUM / BAND</string>
+    <string name="detail_security">CAPABILITIES</string>
+    <string name="detail_tx_power">TX POWER</string>
+    <string name="detail_connectable">CONNECTABLE</string>
+    <string name="detail_last_seen">LAST SEEN</string>
+</resources>
