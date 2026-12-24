@@ -482,6 +482,14 @@ fun RadarScope(
 
                     // Solid target dot
                     val dotRadius = (if (isSelected) 6.5f else 5.0f + sweepBoost * 1.4f).dp.toPx()
+                    if (target.isRadarPeer) {
+                        drawCircle(
+                            color = com.example.ui.theme.RadarCyan,
+                            radius = dotRadius + 3.5.dp.toPx(),
+                            center = pos,
+                            style = Stroke(width = 1.6.dp.toPx())
+                        )
+                    }
                     drawCircle(
                         color = baseColor,
                         radius = dotRadius,
@@ -519,10 +527,12 @@ fun RadarScope(
                         )
                     }
 
-                    // Compact label on canvas for selected or top 3 strongest real targets
-                    if (target.id in labeledIds) {
+                    // Compact label on canvas for selected, peer, or top 3 strongest real targets
+                    if (target.id in labeledIds || target.isRadarPeer) {
                         val shortLabel = when {
-                            target.rawName.isNotBlank() -> target.rawName.take(12)
+                            target.rawName.isNotBlank() -> target.rawName.take(14)
+                            target.manufacturerName != null -> target.manufacturerName.take(12)
+                            target.deviceTypeLabel != null -> target.deviceTypeLabel.take(12)
                             target.source == SignalSource.BLE -> "BLE"
                             else -> "HIDDEN"
                         }

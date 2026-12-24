@@ -3,6 +3,7 @@ package com.example.radar
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -12,14 +13,18 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
-class RadarViewModel(application: Application) : AndroidViewModel(application), RadarScannerListener {
+class RadarViewModel(application: Application) :
+    AndroidViewModel(application),
+    RadarScannerListener,
+    BlePeerListener {
 
     private companion object {
         const val WIFI_SCAN_INTERVAL_MS = 30_000L
         const val PRUNE_INTERVAL_MS = 5_000L
-        const val BLE_STALE_MS = 35_000L
+        const val BLE_STALE_MS = 45_000L
         const val WIFI_STALE_MS = 120_000L
         const val HAPTIC_COOLDOWN_MS = 900L
+        const val MAX_INBOX_MESSAGES = 25
     }
 
     private val _uiState = MutableStateFlow(RadarUiState())
@@ -27,31 +32,38 @@ class RadarViewModel(application: Application) : AndroidViewModel(application), 
 
     private val targetMap = linkedMapOf<String, RadarTarget>()
     private val scanner = RadarScannerManager(application, this)
+    private val peerManager = BlePeerManager(application, this)
 
     private var wifiLoopJob: Job? = null
     private var pruneJob: Job? = null
+    private var broadcastJob: Job? = null
+    private var pendingSendDeferred: CompletableDeferred<Boolean>? = null
     private var userWantsScanning = false
     private var lastHapticMs = 0L
 
     init {
         scanner.registerStateMonitor()
+        _uiState.update { it.copy(localDeviceName = peerManager.getLocalPhoneName()) }
         refreshHardwareStatus()
     }
 
     fun refreshHardwareStatus() {
         val status = scanner.readHardwareStatus()
+        val localName = peerManager.getLocalPhoneName()
         _uiState.update { current ->
             val merged = status.copy(
+                isAdvertisingPeer = current.hardwareStatus.isAdvertisingPeer,
                 isWifiThrottled = current.hardwareStatus.isWifiThrottled,
                 bluetoothScanError = current.hardwareStatus.bluetoothScanError,
-                wifiScanError = current.hardwareStatus.wifiScanError
+                wifiScanError = current.hardwareStatus.wifiScanError,
+                peerAdvertiseError = current.hardwareStatus.peerAdvertiseError
             )
             current.copy(
+                localDeviceName = localName,
                 hardwareStatus = merged,
                 alerts = buildAlerts(merged, current.permissionPermanentlyDenied)
             )
         }
-        // If user already pressed START and just enabled a radio or permission, bring it online
         if (userWantsScanning && !_uiState.value.isPausedInBackground) {
             syncActiveScanners()
         }
@@ -76,11 +88,14 @@ class RadarViewModel(application: Application) : AndroidViewModel(application), 
         _uiState.update { current ->
             val updatedHw = status.copy(
                 bluetoothScanError = null,
-                wifiScanError = null
+                wifiScanError = null,
+                peerAdvertiseError = null,
+                isAdvertisingPeer = current.hardwareStatus.isAdvertisingPeer
             )
             current.copy(
                 isScanning = updatedHw.hasBleScanPermission || updatedHw.hasWifiScanPermission,
                 isPausedInBackground = false,
+                localDeviceName = peerManager.getLocalPhoneName(),
                 hardwareStatus = updatedHw,
                 alerts = buildAlerts(updatedHw, current.permissionPermanentlyDenied)
             )
@@ -98,11 +113,14 @@ class RadarViewModel(application: Application) : AndroidViewModel(application), 
         pruneJob?.cancel()
         pruneJob = null
         scanner.stopAll()
+        peerManager.stopPeerReceiver()
         _uiState.update { current ->
             val cleanedHw = scanner.readHardwareStatus().copy(
+                isAdvertisingPeer = false,
                 isWifiThrottled = false,
                 bluetoothScanError = null,
-                wifiScanError = null
+                wifiScanError = null,
+                peerAdvertiseError = null
             )
             current.copy(
                 isScanning = false,
@@ -116,6 +134,171 @@ class RadarViewModel(application: Application) : AndroidViewModel(application), 
         }
     }
 
+    fun togglePeerReceiver() {
+        val next = !_uiState.value.peerReceiverEnabled
+        _uiState.update { it.copy(peerReceiverEnabled = next) }
+        if (next) {
+            if (_uiState.value.hardwareStatus.canAdvertisePeer) {
+                peerManager.startPeerReceiver()
+            }
+        } else {
+            peerManager.stopPeerReceiver()
+        }
+    }
+
+    fun sendVibrationPing(target: RadarTarget) {
+        if (target.source != SignalSource.BLE) return
+        val address = target.id.removePrefix("BLE:")
+        _uiState.update {
+            it.copy(
+                sendState = SendResultState(
+                    targetId = target.id,
+                    isSending = true,
+                    isSuccess = null,
+                    message = "Connecting to ${target.rawName.ifBlank { address }}…"
+                )
+            )
+        }
+        peerManager.sendPayload(
+            targetId = target.id,
+            address = address,
+            messageText = null,
+            isVibrationOnly = true
+        )
+    }
+
+    fun sendTextMessage(target: RadarTarget, text: String) {
+        if (target.source != SignalSource.BLE) return
+        val trimmed = text.trim()
+        if (trimmed.isBlank()) return
+        val address = target.id.removePrefix("BLE:")
+        _uiState.update {
+            it.copy(
+                sendState = SendResultState(
+                    targetId = target.id,
+                    isSending = true,
+                    isSuccess = null,
+                    message = "Sending message to ${target.rawName.ifBlank { address }}…"
+                )
+            )
+        }
+        peerManager.sendPayload(
+            targetId = target.id,
+            address = address,
+            messageText = trimmed,
+            isVibrationOnly = false
+        )
+    }
+
+    fun broadcastMessageToAll(text: String) {
+        val trimmed = text.trim()
+        if (trimmed.isBlank()) return
+        startBroadcast(messageText = trimmed, isVibrationOnly = false)
+    }
+
+    fun broadcastVibrationToAll() {
+        startBroadcast(messageText = null, isVibrationOnly = true)
+    }
+
+    private fun startBroadcast(messageText: String?, isVibrationOnly: Boolean) {
+        if (broadcastJob?.isActive == true) return
+        val bleTargets = _uiState.value.targets
+            .filter { it.source == SignalSource.BLE }
+            .sortedByDescending { it.isRadarPeer }
+
+        if (bleTargets.isEmpty()) {
+            _uiState.update {
+                it.copy(
+                    broadcastState = BroadcastStatusState(
+                        isBroadcasting = false,
+                        summary = "No Bluetooth devices detected yet. Start Radar and wait for nearby devices."
+                    )
+                )
+            }
+            return
+        }
+
+        broadcastJob = viewModelScope.launch {
+            var delivered = 0
+            var skipped = 0
+            val total = bleTargets.size
+
+            _uiState.update {
+                it.copy(
+                    broadcastState = BroadcastStatusState(
+                        isBroadcasting = true,
+                        completedCount = 0,
+                        totalCount = total,
+                        deliveredCount = 0,
+                        skippedCount = 0,
+                        summary = "Connecting 1/$total…"
+                    )
+                )
+            }
+
+            bleTargets.forEachIndexed { idx, target ->
+                if (!isActive) return@launch
+                val label = target.rawName.ifBlank { target.displaySubtitleVendor ?: target.id.removePrefix("BLE:") }
+                _uiState.update {
+                    it.copy(
+                        broadcastState = BroadcastStatusState(
+                            isBroadcasting = true,
+                            completedCount = idx,
+                            totalCount = total,
+                            deliveredCount = delivered,
+                            skippedCount = skipped,
+                            summary = "Sending to $label (${idx + 1}/$total)…"
+                        )
+                    )
+                }
+
+                val deferred = CompletableDeferred<Boolean>()
+                pendingSendDeferred = deferred
+                peerManager.sendPayload(
+                    targetId = target.id,
+                    address = target.id.removePrefix("BLE:"),
+                    messageText = messageText,
+                    isVibrationOnly = isVibrationOnly
+                )
+                val ok = try {
+                    deferred.await()
+                } finally {
+                    pendingSendDeferred = null
+                }
+                if (ok) delivered++ else skipped++
+                delay(250L)
+            }
+
+            val finalSummary = when {
+                delivered > 0 && skipped == 0 -> "Delivered to $delivered/$total peer phone(s) with 10s vibration!"
+                delivered > 0 -> "Delivered to $delivered peer(s). Skipped $skipped incompatible/offline device(s)."
+                else -> "0/$total delivered. Target phones need Nearby Radar open with Peer Receiver ON."
+            }
+            _uiState.update {
+                it.copy(
+                    broadcastState = BroadcastStatusState(
+                        isBroadcasting = false,
+                        completedCount = total,
+                        totalCount = total,
+                        deliveredCount = delivered,
+                        skippedCount = skipped,
+                        summary = finalSummary
+                    )
+                )
+            }
+        }
+    }
+
+    fun dismissIncomingAlert() {
+        scanner.cancelVibration()
+        _uiState.update { it.copy(latestIncomingAlert = null) }
+    }
+
+    fun clearIncomingMessages() {
+        scanner.cancelVibration()
+        _uiState.update { it.copy(incomingMessages = emptyList(), latestIncomingAlert = null) }
+    }
+
     /**
      * Stops radio scanning when the app leaves the foreground to conserve battery.
      */
@@ -126,6 +309,7 @@ class RadarViewModel(application: Application) : AndroidViewModel(application), 
         pruneJob?.cancel()
         pruneJob = null
         scanner.stopAll()
+        peerManager.stopPeerReceiver()
         _uiState.update { it.copy(isScanning = false, isPausedInBackground = true) }
     }
 
@@ -158,6 +342,7 @@ class RadarViewModel(application: Application) : AndroidViewModel(application), 
             val nextId = if (targetId != null && targetId == current.selectedTargetId) null else targetId
             current.copy(
                 selectedTargetId = nextId,
+                sendState = if (nextId != current.selectedTargetId) null else current.sendState,
                 activeTab = if (nextId != null) PanelTab.SYSTEM else current.activeTab
             )
         }
@@ -174,6 +359,7 @@ class RadarViewModel(application: Application) : AndroidViewModel(application), 
             it.copy(
                 targets = emptyList(),
                 selectedTargetId = null,
+                sendState = null,
                 lastScanUpdateMs = null
             )
         }
@@ -195,6 +381,12 @@ class RadarViewModel(application: Application) : AndroidViewModel(application), 
             scanner.stopBleScan()
         }
 
+        if (_uiState.value.peerReceiverEnabled && status.canAdvertisePeer) {
+            peerManager.startPeerReceiver()
+        } else {
+            peerManager.stopPeerReceiver()
+        }
+
         if (status.canScanWifi) {
             scanner.registerWifiReceiver()
             startWifiLoop()
@@ -206,22 +398,17 @@ class RadarViewModel(application: Application) : AndroidViewModel(application), 
 
         startPruneLoop()
         _uiState.update { current ->
-            val activeAny = status.canScanBle || status.canScanWifi
+            val merged = status.copy(
+                isAdvertisingPeer = current.hardwareStatus.isAdvertisingPeer,
+                isWifiThrottled = current.hardwareStatus.isWifiThrottled,
+                bluetoothScanError = current.hardwareStatus.bluetoothScanError,
+                wifiScanError = current.hardwareStatus.wifiScanError,
+                peerAdvertiseError = current.hardwareStatus.peerAdvertiseError
+            )
             current.copy(
-                isScanning = activeAny || (userWantsScanning && status.hasAllCorePermissions),
-                hardwareStatus = status.copy(
-                    isWifiThrottled = current.hardwareStatus.isWifiThrottled,
-                    bluetoothScanError = current.hardwareStatus.bluetoothScanError,
-                    wifiScanError = current.hardwareStatus.wifiScanError
-                ),
-                alerts = buildAlerts(
-                    status.copy(
-                        isWifiThrottled = current.hardwareStatus.isWifiThrottled,
-                        bluetoothScanError = current.hardwareStatus.bluetoothScanError,
-                        wifiScanError = current.hardwareStatus.wifiScanError
-                    ),
-                    current.permissionPermanentlyDenied
-                )
+                isScanning = status.canScanBle || status.canScanWifi || (userWantsScanning && status.hasAllCorePermissions),
+                hardwareStatus = merged,
+                alerts = buildAlerts(merged, current.permissionPermanentlyDenied)
             )
         }
     }
@@ -266,10 +453,17 @@ class RadarViewModel(application: Application) : AndroidViewModel(application), 
         synchronized(targetMap) {
             val existing = targetMap[target.id]
             isNew = existing == null
-            val mergedName = if (target.rawName.isNotBlank()) target.rawName else existing?.rawName.orEmpty()
+            val mergedName = target.rawName.ifBlank { existing?.rawName.orEmpty() }
             val updated = target.copy(
                 rawName = mergedName,
-                isUnnamed = mergedName.isBlank()
+                isUnnamed = mergedName.isBlank(),
+                manufacturerName = target.manufacturerName ?: existing?.manufacturerName,
+                deviceTypeLabel = target.deviceTypeLabel ?: existing?.deviceTypeLabel,
+                isRadarPeer = target.isRadarPeer || existing?.isRadarPeer == true,
+                isClassicBt = target.isClassicBt || existing?.isClassicBt == true,
+                txPowerDbm = target.txPowerDbm ?: existing?.txPowerDbm,
+                isConnectable = target.isConnectable ?: existing?.isConnectable,
+                serviceUuidCount = maxOf(target.serviceUuidCount, existing?.serviceUuidCount ?: 0)
             )
             targetMap[target.id] = updated
         }
@@ -295,6 +489,48 @@ class RadarViewModel(application: Application) : AndroidViewModel(application), 
         }
         if (targets.isNotEmpty() || isFreshUpdate) {
             publishTargets(now)
+        }
+    }
+
+    override fun onIncomingMessage(message: IncomingRadarMessage) {
+        // Real tactile vibration alert on incoming peer message or vibration ping!
+        scanner.pulseIncomingMessageHaptic(isVibrationOnly = message.isVibrationOnly)
+        _uiState.update { current ->
+            val updatedList = (listOf(message) + current.incomingMessages).take(MAX_INBOX_MESSAGES)
+            current.copy(
+                latestIncomingAlert = message,
+                incomingMessages = updatedList
+            )
+        }
+    }
+
+    override fun onAdvertiseStateChanged(isAdvertising: Boolean, errorMessage: String?) {
+        _uiState.update { current ->
+            val hw = current.hardwareStatus.copy(
+                isAdvertisingPeer = isAdvertising,
+                peerAdvertiseError = errorMessage
+            )
+            current.copy(
+                hardwareStatus = hw,
+                alerts = buildAlerts(hw, current.permissionPermanentlyDenied)
+            )
+        }
+    }
+
+    override fun onSendResult(targetId: String, success: Boolean, message: String) {
+        if (success && _uiState.value.hapticsEnabled) {
+            scanner.pulseDetectionHaptic(strong = true)
+        }
+        pendingSendDeferred?.complete(success)
+        _uiState.update { current ->
+            current.copy(
+                sendState = SendResultState(
+                    targetId = targetId,
+                    isSending = false,
+                    isSuccess = success,
+                    message = message
+                )
+            )
         }
     }
 
@@ -348,7 +584,8 @@ class RadarViewModel(application: Application) : AndroidViewModel(application), 
     private fun publishTargets(timestampMs: Long) {
         val sorted = synchronized(targetMap) {
             targetMap.values.sortedWith(
-                compareByDescending<RadarTarget> { it.rssi }
+                compareByDescending<RadarTarget> { it.isRadarPeer }
+                    .thenByDescending { it.rssi }
                     .thenBy { it.source.ordinal }
                     .thenBy { it.id }
             )
@@ -370,7 +607,7 @@ class RadarViewModel(application: Application) : AndroidViewModel(application), 
     ): List<RadarAlert> {
         val list = mutableListOf<RadarAlert>()
 
-        if (!hw.hasBleScanPermission || !hw.hasWifiScanPermission) {
+        if (!hw.hasBleScanPermission || !hw.hasWifiScanPermission || !hw.hasBleConnectPermission) {
             list += RadarAlert(
                 id = "perm",
                 message = if (permanentlyDenied) {
@@ -450,8 +687,11 @@ class RadarViewModel(application: Application) : AndroidViewModel(application), 
     }
 
     override fun onCleared() {
+        broadcastJob?.cancel()
+        pendingSendDeferred?.cancel()
         wifiLoopJob?.cancel()
         pruneJob?.cancel()
+        peerManager.release()
         scanner.release()
         super.onCleared()
     }

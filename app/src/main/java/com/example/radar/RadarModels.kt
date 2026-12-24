@@ -44,6 +44,35 @@ data class RadarAlert(
 )
 
 @Immutable
+data class IncomingRadarMessage(
+    val id: String,
+    val senderName: String,
+    val senderAddress: String,
+    val text: String,
+    val isVibrationOnly: Boolean,
+    val timestampMs: Long,
+    val vibrationDurationSec: Int = 10
+)
+
+@Immutable
+data class SendResultState(
+    val targetId: String,
+    val isSending: Boolean = false,
+    val isSuccess: Boolean? = null,
+    val message: String? = null
+)
+
+@Immutable
+data class BroadcastStatusState(
+    val isBroadcasting: Boolean = false,
+    val completedCount: Int = 0,
+    val totalCount: Int = 0,
+    val deliveredCount: Int = 0,
+    val skippedCount: Int = 0,
+    val summary: String? = null
+)
+
+@Immutable
 data class RadarTarget(
     val id: String,
     val rawName: String,
@@ -56,7 +85,11 @@ data class RadarTarget(
     val capabilities: String? = null,
     val txPowerDbm: Int? = null,
     val isConnectable: Boolean? = null,
-    val serviceUuidCount: Int = 0
+    val serviceUuidCount: Int = 0,
+    val manufacturerName: String? = null,
+    val deviceTypeLabel: String? = null,
+    val isRadarPeer: Boolean = false,
+    val isClassicBt: Boolean = false
 ) {
     /**
      * Maps real RSSI (dBm) onto radial normalized distance from center (0 = center, 1 = outer ring).
@@ -81,9 +114,15 @@ data class RadarTarget(
             else -> "FAINT"
         }
 
+    val displaySubtitleVendor: String?
+        get() = listOfNotNull(manufacturerName, deviceTypeLabel)
+            .distinct()
+            .joinToString(" · ")
+            .ifBlank { null }
+
     val bandLabel: String
         get() = when (source) {
-            SignalSource.BLE -> "2.4 GHz BLE"
+            SignalSource.BLE -> if (isClassicBt) "BT Classic + BLE" else "2.4 GHz BLE"
             SignalSource.WIFI -> {
                 val freq = frequencyMhz ?: return "WI-FI"
                 when {
@@ -105,19 +144,25 @@ data class HardwareStatus(
     val isLocationEnabled: Boolean = false,
     val hasBleScanPermission: Boolean = false,
     val hasBleConnectPermission: Boolean = false,
+    val hasBleAdvertisePermission: Boolean = false,
     val hasWifiScanPermission: Boolean = false,
+    val isAdvertisingPeer: Boolean = false,
     val isWifiThrottled: Boolean = false,
     val bluetoothScanError: String? = null,
-    val wifiScanError: String? = null
+    val wifiScanError: String? = null,
+    val peerAdvertiseError: String? = null
 ) {
     val hasAllCorePermissions: Boolean
-        get() = hasBleScanPermission && hasWifiScanPermission
+        get() = hasBleScanPermission && hasWifiScanPermission && hasBleConnectPermission
 
     val canScanBle: Boolean
         get() = isBluetoothSupported && isBluetoothEnabled && hasBleScanPermission
 
     val canScanWifi: Boolean
         get() = isWifiSupported && isWifiEnabled && hasWifiScanPermission && isLocationEnabled
+
+    val canAdvertisePeer: Boolean
+        get() = isBluetoothSupported && isBluetoothEnabled && hasBleAdvertisePermission && hasBleConnectPermission
 }
 
 @Immutable
@@ -131,12 +176,21 @@ data class RadarUiState(
     val lastScanUpdateMs: Long? = null,
     val lastWifiTriggerMs: Long? = null,
     val hapticsEnabled: Boolean = true,
+    val peerReceiverEnabled: Boolean = true,
+    val localDeviceName: String = "",
+    val latestIncomingAlert: IncomingRadarMessage? = null,
+    val incomingMessages: List<IncomingRadarMessage> = emptyList(),
+    val sendState: SendResultState? = null,
+    val broadcastState: BroadcastStatusState = BroadcastStatusState(),
     val permissionPermanentlyDenied: Boolean = false,
     val hardwareStatus: HardwareStatus = HardwareStatus(),
     val alerts: List<RadarAlert> = emptyList()
 ) {
     val bleCount: Int
         get() = targets.count { it.source == SignalSource.BLE }
+
+    val peerCount: Int
+        get() = targets.count { it.isRadarPeer }
 
     val wifiCount: Int
         get() = targets.count { it.source == SignalSource.WIFI }

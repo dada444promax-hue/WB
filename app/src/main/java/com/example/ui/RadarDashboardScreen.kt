@@ -11,6 +11,12 @@ import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -23,7 +29,17 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.MarkEmailUnread
+import androidx.compose.material.icons.filled.Vibration
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -33,8 +49,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.app.ActivityCompat
 import androidx.lifecycle.Lifecycle
@@ -42,6 +61,8 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.R
+import com.example.radar.IncomingRadarMessage
 import com.example.radar.PanelTab
 import com.example.radar.RadarAlertAction
 import com.example.radar.RadarPermissions
@@ -50,7 +71,12 @@ import com.example.ui.components.ControlPanel
 import com.example.ui.components.RadarScope
 import com.example.ui.theme.RadarBgDeep
 import com.example.ui.theme.RadarBgNavy
+import com.example.ui.theme.RadarCyan
+import com.example.ui.theme.RadarGreen
 import com.example.ui.theme.RadarGreenSubtle
+import com.example.ui.theme.RadarSurfaceHighlight
+import com.example.ui.theme.RadarTextPrimary
+import com.example.ui.theme.RadarTextSecondary
 
 @Composable
 fun RadarDashboardScreen(
@@ -61,7 +87,6 @@ fun RadarDashboardScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     val state by viewModel.uiState.collectAsStateWithLifecycle()
 
-    // Lifecycle-aware battery optimization: stop scanning when app leaves foreground
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
@@ -136,7 +161,8 @@ fun RadarDashboardScreen(
         if (state.isScanning) {
             viewModel.stopRadar()
         } else {
-            val missingPerms = !RadarPermissions.hasAllCorePermissions(context)
+            val missingPerms = !RadarPermissions.hasAllCorePermissions(context) ||
+                !RadarPermissions.hasBleAdvertisePermission(context)
             if (missingPerms) {
                 requestPermissions()
             }
@@ -148,7 +174,6 @@ fun RadarDashboardScreen(
         }
     }
 
-    // Back button clears locked target or returns from SYSTEM tab to SIGNALS tab
     BackHandler(enabled = state.selectedTargetId != null || state.activeTab != PanelTab.SIGNALS) {
         if (state.selectedTargetId != null) {
             viewModel.selectTarget(null)
@@ -167,7 +192,6 @@ fun RadarDashboardScreen(
                 )
             )
             .drawBehind {
-                // Subtle tactical background grid pattern
                 val step = 36.dp.toPx()
                 val gridColor = RadarGreenSubtle.copy(alpha = 0.28f)
                 var x = 0f
@@ -192,7 +216,6 @@ fun RadarDashboardScreen(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    // Left Side: Large circular 360-degree radar scope
                     RadarScope(
                         targets = state.filteredTargets,
                         selectedTargetId = state.selectedTargetId,
@@ -203,7 +226,6 @@ fun RadarDashboardScreen(
                             .fillMaxHeight()
                     )
 
-                    // Right Side: Tactical radar control panel & signal intel
                     ControlPanel(
                         state = state,
                         onToggleRadar = handleToggleRadar,
@@ -213,6 +235,12 @@ fun RadarDashboardScreen(
                         onSelectTarget = viewModel::selectTarget,
                         onClearTargets = viewModel::clearTargets,
                         onToggleHaptics = viewModel::toggleHaptics,
+                        onTogglePeerReceiver = viewModel::togglePeerReceiver,
+                        onSendVibration = viewModel::sendVibrationPing,
+                        onSendMessage = viewModel::sendTextMessage,
+                        onBroadcastVibration = viewModel::broadcastVibrationToAll,
+                        onBroadcastMessage = viewModel::broadcastMessageToAll,
+                        onClearInbox = viewModel::clearIncomingMessages,
                         onManualWifiScan = viewModel::triggerManualWifiScan,
                         modifier = Modifier
                             .weight(0.49f)
@@ -220,7 +248,6 @@ fun RadarDashboardScreen(
                     )
                 }
             } else {
-                // Graceful fallback for portrait split-screen / multi-window mode
                 Column(
                     modifier = Modifier.fillMaxSize(),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -243,12 +270,88 @@ fun RadarDashboardScreen(
                         onSelectTarget = viewModel::selectTarget,
                         onClearTargets = viewModel::clearTargets,
                         onToggleHaptics = viewModel::toggleHaptics,
+                        onTogglePeerReceiver = viewModel::togglePeerReceiver,
+                        onSendVibration = viewModel::sendVibrationPing,
+                        onSendMessage = viewModel::sendTextMessage,
+                        onBroadcastVibration = viewModel::broadcastVibrationToAll,
+                        onBroadcastMessage = viewModel::broadcastMessageToAll,
+                        onClearInbox = viewModel::clearIncomingMessages,
                         onManualWifiScan = viewModel::triggerManualWifiScan,
                         modifier = Modifier
                             .weight(0.52f)
                             .fillMaxWidth()
                     )
                 }
+            }
+        }
+
+        // Live floating tactical banner when a real message or vibration ping arrives from a peer phone
+        AnimatedVisibility(
+            visible = state.latestIncomingAlert != null,
+            enter = slideInVertically { -it } + fadeIn(),
+            exit = slideOutVertically { -it } + fadeOut(),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = 4.dp)
+        ) {
+            state.latestIncomingAlert?.let { alert ->
+                IncomingAlertOverlay(
+                    message = alert,
+                    onDismiss = viewModel::dismissIncomingAlert
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun IncomingAlertOverlay(
+    message: IncomingRadarMessage,
+    onDismiss: () -> Unit
+) {
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth(0.75f)
+            .testTag("incoming_alert_banner"),
+        shape = RoundedCornerShape(10.dp),
+        color = RadarSurfaceHighlight,
+        border = BorderStroke(1.5.dp, RadarCyan)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Icon(
+                imageVector = if (message.isVibrationOnly) Icons.Filled.Vibration else Icons.Filled.MarkEmailUnread,
+                contentDescription = null,
+                tint = RadarCyan,
+                modifier = Modifier.size(22.dp)
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "INCOMING · ${message.senderName} · ${message.vibrationDurationSec}s VIB",
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                    color = RadarGreen,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = message.text,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = RadarTextPrimary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            TextButton(onClick = onDismiss) {
+                Text(
+                    text = stringResource(R.string.peer_inbox_dismiss),
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                    color = RadarTextSecondary
+                )
             }
         }
     }
@@ -267,6 +370,6 @@ private fun Context.safeStartActivity(intent: Intent) {
     try {
         startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     } catch (_: Exception) {
-        // Fallback silently if device has no handler for settings intent
+        // Safe ignore
     }
 }

@@ -9,13 +9,15 @@ import androidx.core.content.ContextCompat
 object RadarPermissions {
 
     /**
-     * Runtime permissions strictly required for real BLE and Wi-Fi scanning on the current OS level.
+     * Runtime permissions strictly required for real BLE/Classic discovery, peer advertising,
+     * and Wi-Fi scanning on the current OS level.
      */
     fun requiredScanPermissions(): Array<String> {
         return when {
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> arrayOf(
                 Manifest.permission.BLUETOOTH_SCAN,
                 Manifest.permission.BLUETOOTH_CONNECT,
+                Manifest.permission.BLUETOOTH_ADVERTISE,
                 Manifest.permission.NEARBY_WIFI_DEVICES,
                 Manifest.permission.ACCESS_FINE_LOCATION,
                 Manifest.permission.ACCESS_COARSE_LOCATION
@@ -23,6 +25,7 @@ object RadarPermissions {
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> arrayOf(
                 Manifest.permission.BLUETOOTH_SCAN,
                 Manifest.permission.BLUETOOTH_CONNECT,
+                Manifest.permission.BLUETOOTH_ADVERTISE,
                 Manifest.permission.ACCESS_FINE_LOCATION,
                 Manifest.permission.ACCESS_COARSE_LOCATION
             )
@@ -45,6 +48,14 @@ object RadarPermissions {
     fun hasBleConnectPermission(context: Context): Boolean {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             isGranted(context, Manifest.permission.BLUETOOTH_CONNECT)
+        } else {
+            true
+        }
+    }
+
+    fun hasBleAdvertisePermission(context: Context): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            isGranted(context, Manifest.permission.BLUETOOTH_ADVERTISE)
         } else {
             true
         }

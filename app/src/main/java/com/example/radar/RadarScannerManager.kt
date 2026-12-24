@@ -2,6 +2,8 @@ package com.example.radar
 
 import android.annotation.SuppressLint
 import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothClass
+import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
 import android.bluetooth.le.BluetoothLeScanner
 import android.bluetooth.le.ScanCallback
@@ -32,8 +34,8 @@ interface RadarScannerListener {
 }
 
 /**
- * Encapsulates real Android BluetoothLeScanner, WifiManager, system state receivers,
- * and subtle tactile vibration alerts. Never generates simulated or mock signals.
+ * Encapsulates real Android BluetoothLeScanner, Classic Bluetooth name discovery, WifiManager,
+ * system state receivers, and tactile vibration alerts. Never generates simulated signals.
  */
 class RadarScannerManager(
     context: Context,
@@ -49,6 +51,7 @@ class RadarScannerManager(
 
     private var activeBleScanner: BluetoothLeScanner? = null
     private var isBleScanning = false
+    private var isClassicReceiverRegistered = false
     private var isWifiReceiverRegistered = false
     private var isStateReceiverRegistered = false
 
@@ -78,15 +81,66 @@ class RadarScannerManager(
         }
     }
 
+    /**
+     * Captures real Bluetooth phone/device names via Classic Bluetooth discovery (ACTION_FOUND).
+     */
+    private val classicBtReceiver = object : BroadcastReceiver() {
+        @SuppressLint("MissingPermission")
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action != BluetoothDevice.ACTION_FOUND) return
+            val device: BluetoothDevice = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE)
+            } ?: return
+
+            val address = device.address?.uppercase().orEmpty()
+            if (address.isBlank()) return
+
+            val extraName = intent.getStringExtra(BluetoothDevice.EXTRA_NAME)?.trim().orEmpty()
+            val devName = if (RadarPermissions.hasBleConnectPermission(appContext)) {
+                try {
+                    device.name?.trim().orEmpty()
+                } catch (_: SecurityException) {
+                    ""
+                }
+            } else {
+                ""
+            }
+            val resolvedName = extraName.ifBlank { devName }
+            val rssi = intent.getShortExtra(BluetoothDevice.EXTRA_RSSI, (-85).toShort()).toInt()
+            val category = if (RadarPermissions.hasBleConnectPermission(appContext)) {
+                try {
+                    deviceClassLabel(device.bluetoothClass)
+                } catch (_: SecurityException) {
+                    null
+                }
+            } else {
+                null
+            }
+
+            listener.onBleTargetDetected(
+                RadarTarget(
+                    id = "BLE:$address",
+                    rawName = resolvedName,
+                    isUnnamed = resolvedName.isBlank(),
+                    source = SignalSource.BLE,
+                    rssi = rssi,
+                    azimuthDegrees = deterministicAzimuth("BLE:$address"),
+                    lastSeenMs = System.currentTimeMillis(),
+                    deviceTypeLabel = category,
+                    isClassicBt = true
+                )
+            )
+        }
+    }
+
     private val wifiScanReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.action != WifiManager.SCAN_RESULTS_AVAILABLE_ACTION) return
             val isUpdated = intent.getBooleanExtra(WifiManager.EXTRA_RESULTS_UPDATED, false)
-            if (!isUpdated) {
-                listener.onWifiThrottleChanged(true)
-            } else {
-                listener.onWifiThrottleChanged(false)
-            }
+            listener.onWifiThrottleChanged(!isUpdated)
             readCurrentWifiResults(isFreshUpdate = isUpdated)
         }
     }
@@ -121,7 +175,7 @@ class RadarScannerManager(
             )
             isStateReceiverRegistered = true
         } catch (_: SecurityException) {
-            // Safe fallback if system rejects registration
+            // Safe fallback
         }
     }
 
@@ -130,7 +184,7 @@ class RadarScannerManager(
         try {
             appContext.unregisterReceiver(hardwareStateReceiver)
         } catch (_: IllegalArgumentException) {
-            // Receiver already unregistered
+            // Already unregistered
         } finally {
             isStateReceiverRegistered = false
         }
@@ -162,6 +216,7 @@ class RadarScannerManager(
             isLocationEnabled = isLocationEnabled,
             hasBleScanPermission = RadarPermissions.hasBleScanPermission(appContext),
             hasBleConnectPermission = RadarPermissions.hasBleConnectPermission(appContext),
+            hasBleAdvertisePermission = RadarPermissions.hasBleAdvertisePermission(appContext),
             hasWifiScanPermission = RadarPermissions.hasWifiScanPermission(appContext)
         )
     }
@@ -181,52 +236,105 @@ class RadarScannerManager(
             listener.onBleError("Bluetooth is turned off.")
             return false
         }
-        if (isBleScanning) return true
+        if (!isBleScanning) {
+            val scanner = try {
+                bluetoothManager?.adapter?.bluetoothLeScanner
+            } catch (_: SecurityException) {
+                listener.onBleError("Missing Bluetooth permission to access BLE scanner.")
+                return false
+            }
 
-        val scanner = try {
-            bluetoothManager?.adapter?.bluetoothLeScanner
+            if (scanner == null) {
+                listener.onBleError("BLE scanner unavailable. Ensure Bluetooth is enabled.")
+                return false
+            }
+
+            val settings = ScanSettings.Builder()
+                .setScanMode(ScanSettings.SCAN_MODE_BALANCED)
+                .setMatchMode(ScanSettings.MATCH_MODE_AGGRESSIVE)
+                .setReportDelay(0L)
+                .build()
+
+            try {
+                scanner.startScan(null, settings, bleScanCallback)
+                activeBleScanner = scanner
+                isBleScanning = true
+                listener.onBleError(null)
+            } catch (_: SecurityException) {
+                listener.onBleError("Permission denied while starting BLE scan.")
+                return false
+            } catch (_: IllegalStateException) {
+                listener.onBleError("Bluetooth adapter not ready for scanning.")
+                return false
+            }
+        }
+
+        // Also run Classic BT discovery gently to retrieve discoverable phone names
+        startClassicNameDiscovery()
+        return true
+    }
+
+    @SuppressLint("MissingPermission")
+    fun startClassicNameDiscovery() {
+        if (!RadarPermissions.hasBleScanPermission(appContext)) return
+        if (!isClassicReceiverRegistered) {
+            try {
+                ContextCompat.registerReceiver(
+                    appContext,
+                    classicBtReceiver,
+                    IntentFilter(BluetoothDevice.ACTION_FOUND),
+                    ContextCompat.RECEIVER_NOT_EXPORTED
+                )
+                isClassicReceiverRegistered = true
+            } catch (_: SecurityException) {
+                return
+            }
+        }
+        try {
+            val adapter = bluetoothManager?.adapter ?: return
+            if (adapter.isEnabled && !adapter.isDiscovering) {
+                adapter.startDiscovery()
+            }
         } catch (_: SecurityException) {
-            listener.onBleError("Missing Bluetooth permission to access BLE scanner.")
-            return false
+            // Optional enhancement
         }
+    }
 
-        if (scanner == null) {
-            listener.onBleError("BLE scanner unavailable. Ensure Bluetooth is enabled.")
-            return false
+    @SuppressLint("MissingPermission")
+    fun stopClassicNameDiscovery() {
+        try {
+            if (RadarPermissions.hasBleScanPermission(appContext)) {
+                val adapter = bluetoothManager?.adapter
+                if (adapter?.isDiscovering == true) {
+                    adapter.cancelDiscovery()
+                }
+            }
+        } catch (_: SecurityException) {
+            // Ignored
         }
-
-        val settings = ScanSettings.Builder()
-            .setScanMode(ScanSettings.SCAN_MODE_BALANCED)
-            .setMatchMode(ScanSettings.MATCH_MODE_AGGRESSIVE)
-            .setReportDelay(0L)
-            .build()
-
-        return try {
-            scanner.startScan(null, settings, bleScanCallback)
-            activeBleScanner = scanner
-            isBleScanning = true
-            listener.onBleError(null)
-            true
-        } catch (se: SecurityException) {
-            listener.onBleError("Permission denied while starting BLE scan.")
-            false
-        } catch (ise: IllegalStateException) {
-            listener.onBleError("Bluetooth adapter not ready for scanning.")
-            false
+        if (isClassicReceiverRegistered) {
+            try {
+                appContext.unregisterReceiver(classicBtReceiver)
+            } catch (_: IllegalArgumentException) {
+                // Already unregistered
+            } finally {
+                isClassicReceiverRegistered = false
+            }
         }
     }
 
     @SuppressLint("MissingPermission")
     fun stopBleScan() {
+        stopClassicNameDiscovery()
         if (!isBleScanning) return
         try {
             if (RadarPermissions.hasBleScanPermission(appContext)) {
                 activeBleScanner?.stopScan(bleScanCallback)
             }
         } catch (_: SecurityException) {
-            // Ignored when revoking permissions mid-scan
+            // Ignored
         } catch (_: IllegalStateException) {
-            // Ignored if adapter was already disabled
+            // Ignored
         } finally {
             isBleScanning = false
             activeBleScanner = null
@@ -280,7 +388,6 @@ class RadarScannerManager(
             return false
         }
 
-        // Always read currently available real OS results immediately
         readCurrentWifiResults(isFreshUpdate = false)
 
         return try {
@@ -290,7 +397,6 @@ class RadarScannerManager(
                 listener.onWifiError(null)
                 listener.onWifiThrottleChanged(false)
             } else {
-                // Android throttles startScan() to ~4 calls per 2 minutes in foreground
                 listener.onWifiThrottleChanged(true)
             }
             started
@@ -342,7 +448,9 @@ class RadarScannerManager(
         val address = device.address ?: return
         if (address.isBlank()) return
 
-        val recordName = result.scanRecord?.deviceName?.trim().orEmpty()
+        val record = result.scanRecord
+        val recordName = record?.deviceName?.trim().orEmpty()
+        val rawAdName = parseLocalNameFromBytes(record?.bytes)
         val deviceName = if (RadarPermissions.hasBleConnectPermission(appContext)) {
             try {
                 device.name?.trim().orEmpty()
@@ -352,20 +460,33 @@ class RadarScannerManager(
         } else {
             ""
         }
-        val resolvedName = deviceName.ifBlank { recordName }
+        val resolvedName = deviceName.ifBlank { recordName }.ifBlank { rawAdName }
         val isUnnamed = resolvedName.isBlank()
+
+        val vendorName = resolveManufacturerName(record)
+        val deviceCategory = if (RadarPermissions.hasBleConnectPermission(appContext)) {
+            try {
+                deviceClassLabel(device.bluetoothClass)
+            } catch (_: SecurityException) {
+                null
+            }
+        } else {
+            null
+        }
+
+        val serviceUuids = record?.serviceUuids.orEmpty()
+        val isRadarPeer = serviceUuids.any { it.uuid == RadarGattContract.RADAR_SERVICE_UUID }
 
         val txPower = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && result.txPower != ScanResult.TX_POWER_NOT_PRESENT) {
             result.txPower
         } else {
-            result.scanRecord?.txPowerLevel?.takeIf { it != Int.MIN_VALUE }
+            record?.txPowerLevel?.takeIf { it != Int.MIN_VALUE }
         }
         val connectable = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             result.isConnectable
         } else {
             null
         }
-        val serviceCount = result.scanRecord?.serviceUuids?.size ?: 0
         val normalizedAddress = address.uppercase()
 
         val target = RadarTarget(
@@ -378,9 +499,59 @@ class RadarScannerManager(
             lastSeenMs = System.currentTimeMillis(),
             txPowerDbm = txPower,
             isConnectable = connectable,
-            serviceUuidCount = serviceCount
+            serviceUuidCount = serviceUuids.size,
+            manufacturerName = vendorName,
+            deviceTypeLabel = deviceCategory,
+            isRadarPeer = isRadarPeer
         )
         listener.onBleTargetDetected(target)
+    }
+
+    /**
+     * Parses Complete (0x09) or Shortened (0x08) Local Name AD structures directly from BLE payload.
+     */
+    private fun parseLocalNameFromBytes(bytes: ByteArray?): String {
+        if (bytes == null || bytes.isEmpty()) return ""
+        var index = 0
+        var fallbackShortName = ""
+        while (index < bytes.size) {
+            val length = bytes[index].toInt() and 0xFF
+            if (length == 0) break
+            val typeIndex = index + 1
+            if (typeIndex >= bytes.size || index + length >= bytes.size) break
+            val adType = bytes[typeIndex].toInt() and 0xFF
+            val dataLen = length - 1
+            if (dataLen > 0) {
+                if (adType == 0x09) {
+                    return String(bytes, typeIndex + 1, dataLen, Charsets.UTF_8).trim()
+                } else if (adType == 0x08 && fallbackShortName.isBlank()) {
+                    fallbackShortName = String(bytes, typeIndex + 1, dataLen, Charsets.UTF_8).trim()
+                }
+            }
+            index += length + 1
+        }
+        return fallbackShortName
+    }
+
+    private fun resolveManufacturerName(record: android.bluetooth.le.ScanRecord?): String? {
+        val data = record?.manufacturerSpecificData ?: return null
+        if (data.size() == 0) return null
+        val companyId = data.keyAt(0)
+        return KNOWN_BLE_VENDORS[companyId]
+    }
+
+    private fun deviceClassLabel(btClass: BluetoothClass?): String? {
+        val major = btClass?.majorDeviceClass ?: return null
+        return when (major) {
+            BluetoothClass.Device.Major.PHONE -> "Phone"
+            BluetoothClass.Device.Major.COMPUTER -> "Computer"
+            BluetoothClass.Device.Major.AUDIO_VIDEO -> "Audio / Headset"
+            BluetoothClass.Device.Major.WEARABLE -> "Wearable / Watch"
+            BluetoothClass.Device.Major.HEALTH -> "Health Device"
+            BluetoothClass.Device.Major.TOY -> "Toy"
+            BluetoothClass.Device.Major.PERIPHERAL -> "Peripheral"
+            else -> null
+        }
     }
 
     @Suppress("DEPRECATION")
@@ -409,6 +580,56 @@ class RadarScannerManager(
     fun pulseDetectionHaptic(strong: Boolean = false) {
         val durationMs = if (strong) 45L else 18L
         val amplitude = if (strong) 180 else 75
+        vibrateOneShot(durationMs, amplitude)
+    }
+
+    fun pulseIncomingMessageHaptic(isVibrationOnly: Boolean) {
+        // Build a pulsing ~10-second vibration waveform (10,000 ms total duration)
+        val onMs = if (isVibrationOnly) 600L else 500L
+        val offMs = if (isVibrationOnly) 200L else 200L
+        val cycleMs = onMs + offMs
+        val cycles = (10_000L / cycleMs).toInt().coerceAtLeast(1)
+        val pattern = LongArray(1 + cycles * 2)
+        pattern[0] = 0L
+        for (i in 0 until cycles) {
+            pattern[1 + i * 2] = onMs
+            pattern[2 + i * 2] = offMs
+        }
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val vm = appContext.getSystemService(VibratorManager::class.java)
+                vm?.defaultVibrator?.vibrate(VibrationEffect.createWaveform(pattern, -1))
+            } else {
+                @Suppress("DEPRECATION")
+                val vibrator = appContext.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    vibrator?.vibrate(VibrationEffect.createWaveform(pattern, -1))
+                } else {
+                    @Suppress("DEPRECATION")
+                    vibrator?.vibrate(pattern, -1)
+                }
+            }
+        } catch (_: SecurityException) {
+            // Safe ignore
+        }
+    }
+
+    fun cancelVibration() {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val vm = appContext.getSystemService(VibratorManager::class.java)
+                vm?.defaultVibrator?.cancel()
+            } else {
+                @Suppress("DEPRECATION")
+                val vibrator = appContext.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+                vibrator?.cancel()
+            }
+        } catch (_: SecurityException) {
+            // Safe ignore
+        }
+    }
+
+    private fun vibrateOneShot(durationMs: Long, amplitude: Int) {
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 val vm = appContext.getSystemService(VibratorManager::class.java)
@@ -426,7 +647,7 @@ class RadarScannerManager(
                 }
             }
         } catch (_: SecurityException) {
-            // Device policy or missing permission; skip silently
+            // Safe ignore
         }
     }
 
@@ -438,5 +659,29 @@ class RadarScannerManager(
     fun release() {
         stopAll()
         unregisterStateMonitor()
+    }
+
+    private companion object {
+        val KNOWN_BLE_VENDORS = mapOf(
+            0x004C to "Apple",
+            0x0075 to "Samsung",
+            0x00E0 to "Google",
+            0x038F to "Xiaomi",
+            0x02D5 to "Huawei",
+            0x0006 to "Microsoft",
+            0x004F to "Sony",
+            0x000A to "Qualcomm",
+            0x0157 to "Huami / Amazfit",
+            0x0087 to "Garmin",
+            0x009E to "Bose",
+            0x022B to "Tesla",
+            0x0310 to "Tile",
+            0x0059 to "Nordic",
+            0x00D2 to "Dialog",
+            0x012D to "Sony Audio",
+            0x079A to "Oppo / OnePlus",
+            0x08A9 to "Vivo",
+            0x0969 to "Realme"
+        )
     }
 }

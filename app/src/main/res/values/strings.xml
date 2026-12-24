@@ -91,4 +91,24 @@
     <string name="detail_tx_power">TX POWER</string>
     <string name="detail_connectable">CONNECTABLE</string>
     <string name="detail_last_seen">LAST SEEN</string>
+    <string name="detail_device_name">DEVICE NAME</string>
+    <string name="detail_manufacturer">VENDOR / TYPE</string>
+    <string name="detail_peer_badge">RADAR PEER</string>
+
+    <string name="peer_section_header">BLE MESSAGE &amp; 10s VIBRATION</string>
+    <string name="peer_msg_placeholder">Type message to send…</string>
+    <string name="peer_action_vibrate">VIBRATE 10s</string>
+    <string name="peer_action_send">SEND MSG</string>
+    <string name="peer_sending">SENDING…</string>
+    <string name="peer_broadcast_header">BROADCAST TO ALL PEERS (10s)</string>
+    <string name="peer_broadcast_placeholder">One message for all nearby phones…</string>
+    <string name="peer_broadcast_send">SEND ALL</string>
+    <string name="peer_broadcast_vibrate">VIBRATE ALL 10s</string>
+    <string name="peer_receiver_toggle">PEER RECEIVER</string>
+    <string name="peer_receiver_desc">Broadcast this phone\'s name so nearby Radar phones can message &amp; vibrate it for 10s.</string>
+    <string name="peer_note_compat">Real GATT messaging &amp; 10s vibration works between phones running Nearby Vibration Radar (with Peer Receiver ON) or BLE tags exposing the standard Immediate Alert service.</string>
+    <string name="peer_inbox_header">INCOMING ALERTS</string>
+    <string name="peer_inbox_dismiss">STOP / CLOSE</string>
+    <string name="peer_local_name_label">THIS PHONE</string>
+    <string name="hw_advertiser">Peer Receiver (BLE)</string>
 </resources>

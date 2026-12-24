@@ -28,12 +28,14 @@ import androidx.compose.foundation.shape.CutCornerShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.filled.MarkEmailUnread
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Radar
 import androidx.compose.material.icons.filled.Refresh
@@ -44,16 +46,23 @@ import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -67,13 +76,16 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.radar.BroadcastStatusState
 import com.example.radar.HardwareStatus
+import com.example.radar.IncomingRadarMessage
 import com.example.radar.PanelTab
 import com.example.radar.RadarAlert
 import com.example.radar.RadarAlertAction
 import com.example.radar.RadarAlertSeverity
 import com.example.radar.RadarTarget
 import com.example.radar.RadarUiState
+import com.example.radar.SendResultState
 import com.example.radar.SignalFilter
 import com.example.radar.SignalSource
 import com.example.ui.theme.RadarAmber
@@ -112,6 +124,12 @@ fun ControlPanel(
     onSelectTarget: (String?) -> Unit,
     onClearTargets: () -> Unit,
     onToggleHaptics: () -> Unit,
+    onTogglePeerReceiver: () -> Unit,
+    onSendVibration: (RadarTarget) -> Unit,
+    onSendMessage: (RadarTarget, String) -> Unit,
+    onBroadcastVibration: () -> Unit,
+    onBroadcastMessage: (String) -> Unit,
+    onClearInbox: () -> Unit,
     onManualWifiScan: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -131,7 +149,6 @@ fun ControlPanel(
                 .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            // 1. Tactical Header Strip
             PanelHeader(
                 isScanning = state.isScanning,
                 hasWarning = state.alerts.any { it.severity == RadarAlertSeverity.ERROR || it.severity == RadarAlertSeverity.WARNING },
@@ -139,7 +156,6 @@ fun ControlPanel(
                 onToggleHaptics = onToggleHaptics
             )
 
-            // 2. Real-time Telemetry Strip (4 crisp readouts)
             TelemetryRow(
                 bleCount = state.bleCount,
                 wifiCount = state.wifiCount,
@@ -147,7 +163,6 @@ fun ControlPanel(
                 updatedTime = updatedText
             )
 
-            // 3. Actionable Diagnostic Alert Banner (only when hardware/permissions need attention)
             val topAlert = state.alerts.firstOrNull()
             if (topAlert != null) {
                 AlertBanner(
@@ -158,15 +173,13 @@ fun ControlPanel(
                 )
             }
 
-            // 4. Segmented Tab Switcher (SIGNALS | SYSTEM)
             TabBar(
                 activeTab = state.activeTab,
                 signalCount = state.targets.size,
-                alertCount = state.alerts.size,
+                inboxCount = state.incomingMessages.size,
                 onSelectTab = onSelectTab
             )
 
-            // 5. Center Scrollable Content Area
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -181,28 +194,42 @@ fun ControlPanel(
                             isScanning = state.isScanning,
                             allCount = state.targets.size,
                             bleCount = state.bleCount,
+                            peerCount = state.peerCount,
                             wifiCount = state.wifiCount,
                             filter = state.filter,
                             targets = state.filteredTargets,
                             selectedTargetId = state.selectedTargetId,
                             onSelectFilter = onSelectFilter,
-                            onSelectTarget = onSelectTarget
+                            onSelectTarget = onSelectTarget,
+                            onOpenBroadcast = { onSelectTab(PanelTab.SYSTEM) }
                         )
 
                         PanelTab.SYSTEM -> SystemIntelSection(
                             selectedTarget = state.selectedTarget,
+                            sendState = state.sendState,
+                            broadcastState = state.broadcastState,
+                            bleCount = state.bleCount,
+                            peerCount = state.peerCount,
+                            localDeviceName = state.localDeviceName,
+                            peerReceiverEnabled = state.peerReceiverEnabled,
                             hardwareStatus = state.hardwareStatus,
                             hapticsEnabled = state.hapticsEnabled,
+                            incomingMessages = state.incomingMessages,
                             alerts = state.alerts,
                             timeFormatter = timeFormatter,
                             onCloseTarget = { onSelectTarget(null) },
+                            onTogglePeerReceiver = onTogglePeerReceiver,
+                            onSendVibration = onSendVibration,
+                            onSendMessage = onSendMessage,
+                            onBroadcastVibration = onBroadcastVibration,
+                            onBroadcastMessage = onBroadcastMessage,
+                            onClearInbox = onClearInbox,
                             onAlertAction = onAlertAction
                         )
                     }
                 }
             }
 
-            // 6. Dominant Gaming-Style START / STOP RADAR Dock
             ActionDock(
                 isScanning = state.isScanning,
                 hasTargets = state.targets.isNotEmpty(),
@@ -453,7 +480,7 @@ private fun AlertBanner(
 private fun TabBar(
     activeTab: PanelTab,
     signalCount: Int,
-    alertCount: Int,
+    inboxCount: Int,
     onSelectTab: (PanelTab) -> Unit
 ) {
     Row(
@@ -474,7 +501,7 @@ private fun TabBar(
                 .testTag("tab_signals")
         )
         TabSegment(
-            label = if (alertCount > 0) "${stringResource(R.string.tab_intel)} ($alertCount)" else stringResource(R.string.tab_intel),
+            label = if (inboxCount > 0) "${stringResource(R.string.tab_intel)} · $inboxCount MSG" else stringResource(R.string.tab_intel),
             selected = activeTab == PanelTab.SYSTEM,
             onClick = { onSelectTab(PanelTab.SYSTEM) },
             modifier = Modifier
@@ -530,12 +557,14 @@ private fun SignalsListSection(
     isScanning: Boolean,
     allCount: Int,
     bleCount: Int,
+    peerCount: Int,
     wifiCount: Int,
     filter: SignalFilter,
     targets: List<RadarTarget>,
     selectedTargetId: String?,
     onSelectFilter: (SignalFilter) -> Unit,
-    onSelectTarget: (String?) -> Unit
+    onSelectTarget: (String?) -> Unit,
+    onOpenBroadcast: () -> Unit
 ) {
     Column(
         modifier = Modifier.fillMaxSize(),
@@ -572,6 +601,34 @@ private fun SignalsListSection(
                     .weight(1f)
                     .testTag("filter_wifi")
             )
+        }
+
+        if (bleCount > 0) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .minimumInteractiveComponentSize()
+                    .clip(RoundedCornerShape(7.dp))
+                    .background(RadarCyan.copy(alpha = 0.12f))
+                    .border(1.dp, RadarCyan.copy(alpha = 0.55f), RoundedCornerShape(7.dp))
+                    .clickable(onClick = onOpenBroadcast)
+                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                    .testTag("quick_broadcast_bar"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = if (peerCount > 0) "BROADCAST ALL · $peerCount PEER(S) READY" else "BROADCAST ALL · $bleCount BLE",
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                    color = RadarCyan,
+                    maxLines = 1
+                )
+                Text(
+                    text = "MSG / 10s VIB →",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = RadarGreen
+                )
+            }
         }
 
         if (targets.isEmpty()) {
@@ -640,10 +697,23 @@ private fun SignalRowCard(
     val container = if (target.source == SignalSource.BLE) RadarBleRedContainer else RadarWifiYellowContainer
     val displayName = when {
         target.rawName.isNotBlank() -> target.rawName
+        target.displaySubtitleVendor != null -> "${target.displaySubtitleVendor} Device"
         target.source == SignalSource.BLE -> stringResource(R.string.unnamed_ble)
         else -> stringResource(R.string.hidden_ssid)
     }
     val rawAddress = target.id.substringAfter(":")
+    val subLine = buildString {
+        append(rawAddress)
+        if (target.source == SignalSource.BLE) {
+            target.displaySubtitleVendor?.let {
+                append(" · ")
+                append(it)
+            }
+        } else {
+            append(" · ")
+            append(target.bandLabel.substringBefore(" ("))
+        }
+    }
 
     Surface(
         modifier = Modifier
@@ -654,7 +724,11 @@ private fun SignalRowCard(
         color = if (selected) RadarSurfaceHighlight else RadarSurfaceElevated,
         border = BorderStroke(
             width = 1.dp,
-            color = if (selected) accent.copy(alpha = 0.9f) else RadarOutline
+            color = when {
+                selected -> accent.copy(alpha = 0.9f)
+                target.isRadarPeer -> RadarCyan.copy(alpha = 0.75f)
+                else -> RadarOutline
+            }
         )
     ) {
         Row(
@@ -668,14 +742,18 @@ private fun SignalRowCard(
                 modifier = Modifier
                     .size(28.dp)
                     .clip(RoundedCornerShape(6.dp))
-                    .background(container)
-                    .border(1.dp, accent.copy(alpha = 0.55f), RoundedCornerShape(6.dp)),
+                    .background(if (target.isRadarPeer) RadarCyan.copy(alpha = 0.16f) else container)
+                    .border(
+                        1.dp,
+                        if (target.isRadarPeer) RadarCyan else accent.copy(alpha = 0.55f),
+                        RoundedCornerShape(6.dp)
+                    ),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = if (target.source == SignalSource.BLE) Icons.Filled.Bluetooth else Icons.Filled.Wifi,
                     contentDescription = target.source.name,
-                    tint = accent,
+                    tint = if (target.isRadarPeer) RadarCyan else accent,
                     modifier = Modifier.size(16.dp)
                 )
             }
@@ -684,15 +762,36 @@ private fun SignalRowCard(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Text(
+                        text = displayName,
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = if (target.isUnnamed && target.displaySubtitleVendor == null) RadarTextSecondary else RadarTextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    if (target.isRadarPeer) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(3.dp))
+                                .background(RadarCyan.copy(alpha = 0.2f))
+                                .border(0.8.dp, RadarCyan, RoundedCornerShape(3.dp))
+                                .padding(horizontal = 4.dp, vertical = 1.dp)
+                        ) {
+                            Text(
+                                text = "PEER",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.sp, fontWeight = FontWeight.Bold),
+                                color = RadarCyan
+                            )
+                        }
+                    }
+                }
                 Text(
-                    text = displayName,
-                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = if (target.isUnnamed) RadarTextSecondary else RadarTextPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = "$rawAddress · ${if (target.source == SignalSource.BLE) "BLE" else target.bandLabel.substringBefore(" (")}",
+                    text = subLine,
                     style = MaterialTheme.typography.labelSmall,
                     color = RadarTextMuted,
                     maxLines = 1,
@@ -709,7 +808,6 @@ private fun SignalRowCard(
                     style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold),
                     color = accent
                 )
-                // Micro signal strength bar
                 Box(
                     modifier = Modifier
                         .width(46.dp)
@@ -782,11 +880,24 @@ private fun EmptySignalsCard(
 @Composable
 private fun SystemIntelSection(
     selectedTarget: RadarTarget?,
+    sendState: SendResultState?,
+    broadcastState: BroadcastStatusState,
+    bleCount: Int,
+    peerCount: Int,
+    localDeviceName: String,
+    peerReceiverEnabled: Boolean,
     hardwareStatus: HardwareStatus,
     hapticsEnabled: Boolean,
+    incomingMessages: List<IncomingRadarMessage>,
     alerts: List<RadarAlert>,
     timeFormatter: SimpleDateFormat,
     onCloseTarget: () -> Unit,
+    onTogglePeerReceiver: () -> Unit,
+    onSendVibration: (RadarTarget) -> Unit,
+    onSendMessage: (RadarTarget, String) -> Unit,
+    onBroadcastVibration: () -> Unit,
+    onBroadcastMessage: (String) -> Unit,
+    onClearInbox: () -> Unit,
     onAlertAction: (RadarAlertAction) -> Unit
 ) {
     Column(
@@ -798,9 +909,156 @@ private fun SystemIntelSection(
         if (selectedTarget != null) {
             SelectedTargetCard(
                 target = selectedTarget,
+                sendState = sendState?.takeIf { it.targetId == selectedTarget.id },
                 timeFormatter = timeFormatter,
-                onClose = onCloseTarget
+                onClose = onCloseTarget,
+                onSendVibration = { onSendVibration(selectedTarget) },
+                onSendMessage = { text -> onSendMessage(selectedTarget, text) }
             )
+        }
+
+        // One-message Broadcast All (10s vibration) card
+        BroadcastAllCard(
+            bleCount = bleCount,
+            peerCount = peerCount,
+            broadcastState = broadcastState,
+            onBroadcastVibration = onBroadcastVibration,
+            onBroadcastMessage = onBroadcastMessage
+        )
+
+        // Peer Receiver Card (Broadcast this phone's name to receive real messages & vibrations)
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(10.dp),
+            color = RadarSurfaceElevated,
+            border = BorderStroke(
+                1.dp,
+                if (hardwareStatus.isAdvertisingPeer) RadarCyan.copy(alpha = 0.7f) else RadarOutline
+            )
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = stringResource(R.string.peer_receiver_toggle),
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = if (hardwareStatus.isAdvertisingPeer) RadarCyan else RadarTextSecondary
+                    )
+                    Text(
+                        text = "${stringResource(R.string.peer_local_name_label)}: $localDeviceName",
+                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = RadarTextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = hardwareStatus.peerAdvertiseError ?: stringResource(R.string.peer_receiver_desc),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (hardwareStatus.peerAdvertiseError != null) RadarAmber else RadarTextMuted
+                    )
+                }
+                Switch(
+                    checked = peerReceiverEnabled,
+                    onCheckedChange = { onTogglePeerReceiver() },
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = RadarOnGreen,
+                        checkedTrackColor = RadarCyan,
+                        uncheckedThumbColor = RadarTextSecondary,
+                        uncheckedTrackColor = RadarSurfacePanel
+                    ),
+                    modifier = Modifier.testTag("peer_receiver_switch")
+                )
+            }
+        }
+
+        // Incoming Real Alerts & Messages Inbox
+        if (incomingMessages.isNotEmpty()) {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(10.dp),
+                color = RadarSurfaceElevated,
+                border = BorderStroke(1.dp, RadarCyan.copy(alpha = 0.55f))
+            ) {
+                Column(
+                    modifier = Modifier.padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.MarkEmailUnread,
+                                contentDescription = null,
+                                tint = RadarCyan,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Text(
+                                text = "${stringResource(R.string.peer_inbox_header)} (${incomingMessages.size})",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = RadarCyan
+                            )
+                        }
+                        TextButton(
+                            onClick = onClearInbox,
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = "CLEAR",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = RadarTextSecondary
+                            )
+                        }
+                    }
+                    incomingMessages.take(8).forEach { msg ->
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(RadarSurfacePanel)
+                                .border(1.dp, RadarOutline, RoundedCornerShape(6.dp))
+                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = msg.senderName,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = RadarGreen,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = timeFormatter.format(Date(msg.timestampMs)),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = RadarTextMuted
+                                )
+                            }
+                            Text(
+                                text = msg.text,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = RadarTextPrimary
+                            )
+                        }
+                    }
+                }
+            }
         }
 
         // Hardware Readiness Matrix
@@ -828,6 +1086,16 @@ private fun SystemIntelSection(
                         else -> stringResource(R.string.hw_off)
                     },
                     ok = hardwareStatus.isBluetoothSupported && hardwareStatus.isBluetoothEnabled
+                )
+                HardwareStatusRow(
+                    icon = Icons.Filled.Vibration,
+                    label = stringResource(R.string.hw_advertiser),
+                    status = when {
+                        hardwareStatus.isAdvertisingPeer -> stringResource(R.string.hw_ok)
+                        !hardwareStatus.hasBleAdvertisePermission -> stringResource(R.string.hw_denied)
+                        else -> stringResource(R.string.hw_muted)
+                    },
+                    ok = hardwareStatus.isAdvertisingPeer
                 )
                 HardwareStatusRow(
                     icon = Icons.Filled.Wifi,
@@ -873,7 +1141,6 @@ private fun SystemIntelSection(
             }
         }
 
-        // Honest Operational Note
         Surface(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(10.dp),
@@ -894,6 +1161,11 @@ private fun SystemIntelSection(
                     style = MaterialTheme.typography.bodySmall,
                     color = RadarTextSecondary
                 )
+                Text(
+                    text = stringResource(R.string.peer_note_compat),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = RadarTextMuted
+                )
             }
         }
     }
@@ -902,16 +1174,22 @@ private fun SystemIntelSection(
 @Composable
 private fun SelectedTargetCard(
     target: RadarTarget,
+    sendState: SendResultState?,
     timeFormatter: SimpleDateFormat,
-    onClose: () -> Unit
+    onClose: () -> Unit,
+    onSendVibration: () -> Unit,
+    onSendMessage: (String) -> Unit
 ) {
     val accent = if (target.source == SignalSource.BLE) RadarBleRed else RadarWifiYellow
     val glow = if (target.source == SignalSource.BLE) RadarBleRedGlow else RadarWifiYellowGlow
     val displayName = when {
         target.rawName.isNotBlank() -> target.rawName
+        target.displaySubtitleVendor != null -> "${target.displaySubtitleVendor} Device"
         target.source == SignalSource.BLE -> stringResource(R.string.unnamed_ble)
         else -> stringResource(R.string.hidden_ssid)
     }
+
+    var messageDraft by remember(target.id) { mutableStateOf("") }
 
     Surface(
         modifier = Modifier
@@ -919,10 +1197,10 @@ private fun SelectedTargetCard(
             .testTag("selected_target_card"),
         shape = RoundedCornerShape(10.dp),
         color = RadarSurfaceHighlight,
-        border = BorderStroke(1.dp, accent.copy(alpha = 0.78f))
+        border = BorderStroke(1.dp, if (target.isRadarPeer) RadarCyan else accent.copy(alpha = 0.78f))
     ) {
         Column(
-            modifier = Modifier.padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 10.dp),
+            modifier = Modifier.padding(start = 10.dp, end = 6.dp, top = 4.dp, bottom = 10.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             Row(
@@ -930,11 +1208,23 @@ private fun SelectedTargetCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = stringResource(R.string.intel_selected_header),
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                        color = glow
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.intel_selected_header),
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = glow
+                        )
+                        if (target.isRadarPeer) {
+                            Text(
+                                text = stringResource(R.string.detail_peer_badge),
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = RadarCyan
+                            )
+                        }
+                    }
                     Text(
                         text = displayName,
                         style = MaterialTheme.typography.titleSmall,
@@ -954,13 +1244,33 @@ private fun SelectedTargetCard(
             }
 
             DetailRow(stringResource(R.string.detail_type), if (target.source == SignalSource.BLE) "Bluetooth LE" else "Wi-Fi Access Point")
+            DetailRow(
+                stringResource(R.string.detail_device_name),
+                when {
+                    target.rawName.isNotBlank() -> target.rawName
+                    target.displaySubtitleVendor != null -> "${target.displaySubtitleVendor} (name hidden)"
+                    target.source == SignalSource.BLE -> stringResource(R.string.unnamed_ble)
+                    else -> stringResource(R.string.hidden_ssid)
+                }
+            )
             DetailRow(stringResource(R.string.detail_id), target.id.substringAfter(":"))
+            target.displaySubtitleVendor?.let {
+                DetailRow(stringResource(R.string.detail_manufacturer), it)
+            }
             DetailRow(stringResource(R.string.detail_rssi), "${target.rssi} dBm (${target.signalPercent}%)")
             DetailRow(stringResource(R.string.detail_quality), target.linkTier)
             DetailRow(stringResource(R.string.detail_azimuth), "${target.azimuthDegrees.toInt()}° (hash)")
             DetailRow(stringResource(R.string.detail_band), target.bandLabel)
             target.capabilities?.let {
                 DetailRow(stringResource(R.string.detail_security), it)
+                if (target.source == SignalSource.WIFI) {
+                    Text(
+                        text = "Passwords are protected by Android OS and cannot be read by apps.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = RadarTextMuted,
+                        modifier = Modifier.padding(end = 6.dp, top = 2.dp)
+                    )
+                }
             }
             target.txPowerDbm?.let {
                 DetailRow(stringResource(R.string.detail_tx_power), "$it dBm")
@@ -969,6 +1279,276 @@ private fun SelectedTargetCard(
                 DetailRow(stringResource(R.string.detail_connectable), if (it) "YES" else "NO")
             }
             DetailRow(stringResource(R.string.detail_last_seen), timeFormatter.format(Date(target.lastSeenMs)))
+
+            // Real BLE GATT Message & Vibration composer
+            if (target.source == SignalSource.BLE) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(end = 4.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(RadarSurfacePanel)
+                        .border(1.dp, if (target.isRadarPeer) RadarCyan.copy(alpha = 0.6f) else RadarOutline, RoundedCornerShape(8.dp))
+                        .padding(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = stringResource(R.string.peer_section_header),
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = if (target.isRadarPeer) RadarCyan else RadarGreen
+                    )
+
+                    OutlinedTextField(
+                        value = messageDraft,
+                        onValueChange = { if (it.length <= 120) messageDraft = it },
+                        placeholder = {
+                            Text(
+                                text = stringResource(R.string.peer_msg_placeholder),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = RadarTextMuted
+                            )
+                        },
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodySmall.copy(color = RadarTextPrimary),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = RadarCyan,
+                            unfocusedBorderColor = RadarOutline,
+                            cursorColor = RadarGreen
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("peer_message_input")
+                    )
+
+                    val isSending = sendState?.isSending == true
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Button(
+                            onClick = onSendVibration,
+                            enabled = !isSending,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = RadarAmber,
+                                contentColor = RadarOnGreen
+                            ),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
+                            shape = RoundedCornerShape(7.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("send_vibration_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Vibration,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = stringResource(R.string.peer_action_vibrate),
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                maxLines = 1
+                            )
+                        }
+                        Button(
+                            onClick = {
+                                onSendMessage(messageDraft)
+                                messageDraft = ""
+                            },
+                            enabled = !isSending && messageDraft.isNotBlank(),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = RadarCyan,
+                                contentColor = RadarOnGreen
+                            ),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
+                            shape = RoundedCornerShape(7.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("send_message_button")
+                        ) {
+                            if (isSending) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(14.dp),
+                                    strokeWidth = 2.dp,
+                                    color = RadarOnGreen
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.Send,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = stringResource(if (isSending) R.string.peer_sending else R.string.peer_action_send),
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                maxLines = 1
+                            )
+                        }
+                    }
+
+                    if (sendState?.message != null) {
+                        val statusColor = when (sendState.isSuccess) {
+                            true -> RadarGreen
+                            false -> RadarAmber
+                            null -> RadarCyan
+                        }
+                        Text(
+                            text = sendState.message,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = statusColor
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BroadcastAllCard(
+    bleCount: Int,
+    peerCount: Int,
+    broadcastState: BroadcastStatusState,
+    onBroadcastVibration: () -> Unit,
+    onBroadcastMessage: (String) -> Unit
+) {
+    var draft by remember { mutableStateOf("") }
+    val isBusy = broadcastState.isBroadcasting
+
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("broadcast_all_card"),
+        shape = RoundedCornerShape(10.dp),
+        color = RadarSurfaceElevated,
+        border = BorderStroke(1.dp, if (peerCount > 0) RadarCyan.copy(alpha = 0.72f) else RadarOutline)
+    ) {
+        Column(
+            modifier = Modifier.padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = stringResource(R.string.peer_broadcast_header),
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                    color = RadarCyan
+                )
+                Text(
+                    text = if (peerCount > 0) "$peerCount PEER · $bleCount BLE" else "$bleCount BLE",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (peerCount > 0) RadarGreen else RadarTextMuted
+                )
+            }
+
+            OutlinedTextField(
+                value = draft,
+                onValueChange = { if (it.length <= 120) draft = it },
+                placeholder = {
+                    Text(
+                        text = stringResource(R.string.peer_broadcast_placeholder),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = RadarTextMuted
+                    )
+                },
+                singleLine = true,
+                textStyle = MaterialTheme.typography.bodySmall.copy(color = RadarTextPrimary),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = RadarCyan,
+                    unfocusedBorderColor = RadarOutline,
+                    cursorColor = RadarGreen
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("broadcast_message_input")
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Button(
+                    onClick = onBroadcastVibration,
+                    enabled = !isBusy && bleCount > 0,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = RadarAmber,
+                        contentColor = RadarOnGreen
+                    ),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
+                    shape = RoundedCornerShape(7.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("broadcast_vibrate_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Vibration,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = stringResource(R.string.peer_broadcast_vibrate),
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        maxLines = 1
+                    )
+                }
+
+                Button(
+                    onClick = {
+                        onBroadcastMessage(draft)
+                        draft = ""
+                    },
+                    enabled = !isBusy && bleCount > 0 && draft.isNotBlank(),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = RadarGreen,
+                        contentColor = RadarOnGreen
+                    ),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
+                    shape = RoundedCornerShape(7.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("broadcast_send_button")
+                ) {
+                    if (isBusy) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(14.dp),
+                            strokeWidth = 2.dp,
+                            color = RadarOnGreen
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.Send,
+                            contentDescription = null,
+                            modifier = Modifier.size(15.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = stringResource(if (isBusy) R.string.peer_sending else R.string.peer_broadcast_send),
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        maxLines = 1
+                    )
+                }
+            }
+
+            if (broadcastState.summary != null) {
+                val color = when {
+                    broadcastState.isBroadcasting -> RadarCyan
+                    broadcastState.deliveredCount > 0 -> RadarGreen
+                    else -> RadarAmber
+                }
+                Text(
+                    text = broadcastState.summary,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = color
+                )
+            }
         }
     }
 }
